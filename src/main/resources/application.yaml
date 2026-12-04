@@ -12,3 +12,7 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate
+
+springdoc:
+  paths-to-match: /api/v1/**
+  override-with-generic-response: false
