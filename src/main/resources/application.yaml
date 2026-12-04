@@ -1,3 +1,14 @@
 spring:
   application:
     name: wallet-service
+  datasource:
+    url: jdbc:h2:file:./data/wallet;LOCK_TIMEOUT=2000
+    username: sa
+  sql:
+    init:
+      mode: always
+      schema-locations: classpath:schema.sql
+  jpa:
+    open-in-view: false
+    hibernate:
+      ddl-auto: validate

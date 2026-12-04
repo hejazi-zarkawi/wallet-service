@@ -1,0 +1,3 @@
+spring:
+  datasource:
+    url: jdbc:h2:mem:wallet-${random.uuid};LOCK_TIMEOUT=500
