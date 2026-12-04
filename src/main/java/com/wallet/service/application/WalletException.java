@@ -6,7 +6,8 @@ public class WalletException extends RuntimeException {
         INVALID_REQUEST,
         SELF_TRANSFER,
         INSUFFICIENT_FUNDS,
-        BALANCE_LIMIT_EXCEEDED
+        BALANCE_LIMIT_EXCEEDED,
+        IDEMPOTENCY_KEY_CONFLICT
     }
 
     private final Reason reason;

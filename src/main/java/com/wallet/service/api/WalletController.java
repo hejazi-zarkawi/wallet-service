@@ -1,7 +1,11 @@
 package com.wallet.service.api;
 
 import java.net.URI;
+import java.util.regex.Pattern;
 
+import com.wallet.service.application.IdempotentWalletService;
+import com.wallet.service.application.WalletException;
+import com.wallet.service.application.WalletException.Reason;
 import com.wallet.service.application.WalletService;
 import com.wallet.service.application.WalletService.AccountBalance;
 import com.wallet.service.application.WalletService.AccountDetails;
@@ -11,11 +15,13 @@ import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
+import org.jspecify.annotations.Nullable;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
@@ -23,10 +29,15 @@ import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 @RestController
 @RequestMapping("/api/v1")
 public class WalletController {
-    private final WalletService wallet;
+    private static final String IDEMPOTENCY_KEY = "Idempotency-Key";
+    private static final Pattern KEY_PATTERN = Pattern.compile("[A-Za-z0-9_-]{1,128}");
 
-    public WalletController(WalletService wallet) {
+    private final WalletService wallet;
+    private final IdempotentWalletService idempotentWallet;
+
+    public WalletController(WalletService wallet, IdempotentWalletService idempotentWallet) {
         this.wallet = wallet;
+        this.idempotentWallet = idempotentWallet;
     }
 
     @PostMapping("/accounts")
@@ -43,13 +54,25 @@ public class WalletController {
     }
 
     @PostMapping("/accounts/{accountId}/deposits")
-    public AccountBalance deposit(@PathVariable @Positive long accountId, @Valid @RequestBody DepositRequest request) {
-        return wallet.deposit(accountId, request.amountPaise());
+    public AccountBalance deposit(@PathVariable @Positive long accountId,
+                                  @Valid @RequestBody DepositRequest request,
+                                  @RequestHeader(name = IDEMPOTENCY_KEY, required = false) @Nullable String key) {
+        return idempotentWallet.deposit(validateKey(key), accountId, request.amountPaise());
     }
 
     @PostMapping("/transfers")
-    public TransferResult transfer(@Valid @RequestBody TransferRequest request) {
-        return wallet.transfer(request.fromAccountId(), request.toAccountId(), request.amountPaise());
+    public TransferResult transfer(@Valid @RequestBody TransferRequest request,
+                                   @RequestHeader(name = IDEMPOTENCY_KEY, required = false) @Nullable String key) {
+        return idempotentWallet.transfer(validateKey(key), request.fromAccountId(), request.toAccountId(),
+                request.amountPaise());
+    }
+
+    private static @Nullable String validateKey(@Nullable String key) {
+        if (key != null && !KEY_PATTERN.matcher(key).matches()) {
+            throw new WalletException(Reason.INVALID_REQUEST,
+                    "Idempotency-Key must contain 1 to 128 ASCII letters, digits, underscores, or hyphens.");
+        }
+        return key;
     }
 
     public record CreateAccountRequest(@NotBlank @Size(max = 100) String name) {

@@ -33,9 +33,11 @@ base=http://localhost:8080/api/v1
 curl -i "$base/accounts" -H 'Content-Type: application/json' -d '{"name":"Asha"}'
 curl -i "$base/accounts" -H 'Content-Type: application/json' -d '{"name":"Ravi"}'
 
-curl "$base/accounts/1/deposits" -H 'Content-Type: application/json' -d '{"amountPaise":700}'
+curl "$base/accounts/1/deposits" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: deposit-asha-700' -d '{"amountPaise":700}'
 
 curl "$base/transfers" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: transfer-asha-ravi-250' \
   -d '{"fromAccountId":1,"toAccountId":2,"amountPaise":250}'
 
 curl "$base/accounts/1/balance"
@@ -53,29 +55,48 @@ Errors use `application/problem+json` with a stable `code` field. Field validati
 | --- | --- |
 | `400 Bad Request` | `INVALID_REQUEST` for invalid input, or `SELF_TRANSFER` for equal account IDs |
 | `404 Not Found` | `ACCOUNT_NOT_FOUND` |
-| `409 Conflict` | `INSUFFICIENT_FUNDS` or `BALANCE_LIMIT_EXCEEDED` |
+| `409 Conflict` | `INSUFFICIENT_FUNDS`, `BALANCE_LIMIT_EXCEEDED`, or `IDEMPOTENCY_KEY_CONFLICT` |
 | `503 Service Unavailable` | `WALLET_BUSY` with `Retry-After: 1` for recognized transient locking failures |
 | `500 Internal Server Error` | `INTERNAL_ERROR` for unexpected failures, with a generic client-facing message |
+
+## Idempotency
+
+Deposits and transfers accept an optional `Idempotency-Key` header. Supply a single case-sensitive key of 1–128 ASCII letters, digits, underscores, or hyphens. Both endpoints share one global key space. Each request without a key runs as a new operation.
+
+Reusing a successful request's key with the same operation, account IDs in their original roles, and amount returns the original `200 OK` response and balance snapshot. JSON whitespace and field order have no effect. Reusing the key with a different operation or values returns `409 IDEMPOTENCY_KEY_CONFLICT`.
+
+Successful operations consume their keys. Invalid input, business refusals, and rolled-back operations leave an unused key available. After a `503` or an uncertain response, retry with the same key and payload. Use a fresh key for a new operation.
 
 ## Architecture and storage
 
 - `api` handles HTTP, Jakarta validation, and Spring `ProblemDetail` errors. API inputs and outputs use records.
-- `application` owns the wallet rules and transaction boundaries. Deposit and transfer each run in one Spring-managed transaction.
-- `persistence` contains the account entity and repository. `schema.sql` creates `wallet_account` only when absent. It uses a generated primary key and a `BIGINT NOT NULL` balance with a zero default and a nonnegative check. Hibernate validates mappings at startup. Integration tests use a separate in-memory H2 database with the same schema.
+- `application` owns wallet rules and transaction boundaries. Keyed operations open a transaction with `TransactionTemplate`, and the existing Spring-proxied wallet methods join it.
+- `persistence` uses JPA for accounts and `JdbcTemplate` for request records. Both use the same data source and Spring-managed transaction. `schema.sql` creates `wallet_account` and `wallet_request` only when absent. Account balances use `BIGINT NOT NULL` with a nonnegative check. Tests use isolated in-memory H2 databases with the same schema.
 
-A deposit locks its account with `PESSIMISTIC_WRITE`. A transfer makes two separate locking queries in ascending account ID order, regardless of transfer direction. Writers sharing an account wait for the lock holder to finish before checking the balance. A consistent order prevents cycles between account locks. Funds and overflow checks happen under those locks before either balance changes. The debit and credit commit together, and a failed transaction rolls both back.
+A keyed operation inserts a claim into `wallet_request` before taking any account locks. The primary key lets one transaction claim a key. Its balance changes and recorded snapshot commit together. A duplicate insert rolls back before a fresh transaction reads the winner's receipt. If the winner rolls back, a waiting request can claim the key. A lock wait that exceeds the timeout returns the retryable `503`.
+
+A deposit locks one account with `PESSIMISTIC_WRITE`. A transfer locks each account in a separate query, always in ascending ID order. This prevents cycles among account locks. With both locks held, the service checks funds and overflow before changing either balance, then commits the debit and credit together.
 
 ## Verification status
 
-The four core operations are implemented. Both `clean test` and `clean package` passed through the wrapper with Maven 3.10.2 on Windows and JDK 21.0.10. Each command ran 17 integration cases with zero failures, errors, or skips. Tests exercise the real Spring context and H2 through MockMvc. They cover successful and refused transfers, validation, missing accounts, overflow, unchanged balances after refusals, and a real lock timeout.
+The four core operations, optional idempotency, concurrent operation verification, and file-based persistence are complete. Both `clean test` and `clean package` passed on Windows with JDK 21.0.10 and Maven 3.10.2. Each ran **33 tests with zero failures, errors, or skips**, including the original 17 tests.
 
-A separate smoke check started the packaged JAR, created and funded two accounts through HTTP, and verified that both balances persisted after restarting against the same file-backed H2 database.
+A start latch releases the test workers together after fixture transactions commit. Each worker uses its own Spring transaction, and the tests bound execution and shut down the executors. An infrastructure failure fails the test. Only `INSUFFICIENT_FUNDS` counts toward refused transfers.
+
+| Concurrent scenario | Verified result in paise |
+| --- | --- |
+| Ten transfers of 30 from a 100-paise source | 3 successes, 7 insufficient-funds refusals, balances 10 and 90, total 100 |
+| Eight funded transfers | 8 successes, balances 100 and 250, total 350 |
+| Opposite-direction transfers | Both succeeded, balances 155 and 145, total 300 |
+| Ten deposits into one account | All applied, final balance 90 |
+| Mixed transfers and deposits | Balances 90 and 100, total 190 after 70 paise in deposits |
+
+The duplicate-request tests sent eight matching requests for each operation and verified a single balance change and identical responses. A separate HTTP check restarted the packaged JAR with a temporary file-backed database. Both keyed operations replayed their original responses while the newer balances stayed at 463 and 257 paise.
 
 ## Remaining work and limitations
 
-- Database-backed idempotency is pending. `Idempotency-Key` will be optional for deposits and transfers. Until it is implemented, repeating a successful monetary request can apply it again.
-- Concurrent transfer tests that verify conservation of funds and OpenAPI documentation are pending.
-- Embedded H2 and the current API are intended for a local, single-instance simulation.
+- OpenAPI documentation remains pending.
+- Embedded H2 is intended for a local, single-instance simulation. Successful keys are retained for the life of the database, so receipt storage grows with keyed traffic. A production retention policy would need to define how long clients can safely replay a key.
 
 ## Production improvement
 

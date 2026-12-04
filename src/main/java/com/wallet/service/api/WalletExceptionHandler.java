@@ -26,7 +26,7 @@ public class WalletExceptionHandler extends ResponseEntityExceptionHandler {
         HttpStatus status = switch (exception.reason()) {
             case ACCOUNT_NOT_FOUND -> HttpStatus.NOT_FOUND;
             case INVALID_REQUEST, SELF_TRANSFER -> HttpStatus.BAD_REQUEST;
-            case INSUFFICIENT_FUNDS, BALANCE_LIMIT_EXCEEDED -> HttpStatus.CONFLICT;
+            case INSUFFICIENT_FUNDS, BALANCE_LIMIT_EXCEEDED, IDEMPOTENCY_KEY_CONFLICT -> HttpStatus.CONFLICT;
         };
         return problem(status, exception.reason().name(), exception.getMessage());
     }
