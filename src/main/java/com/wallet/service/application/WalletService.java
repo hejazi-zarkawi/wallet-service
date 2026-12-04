@@ -1,5 +1,7 @@
 package com.wallet.service.application;
 
+import java.util.regex.Pattern;
+
 import com.wallet.service.application.WalletException.Reason;
 import com.wallet.service.persistence.WalletAccount;
 import com.wallet.service.persistence.WalletAccountRepository;
@@ -8,6 +10,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class WalletService {
+    private static final Pattern SURROUNDING_WHITESPACE = Pattern.compile(
+            "^[\\s\\p{javaWhitespace}]+|[\\s\\p{javaWhitespace}]+$", Pattern.UNICODE_CHARACTER_CLASS);
+
     private final WalletAccountRepository accounts;
 
     public WalletService(WalletAccountRepository accounts) {
@@ -16,7 +21,8 @@ public class WalletService {
 
     @Transactional
     public AccountDetails createAccount(String name) {
-        WalletAccount account = accounts.save(new WalletAccount(name.strip()));
+        String trimmedName = SURROUNDING_WHITESPACE.matcher(name).replaceAll("");
+        WalletAccount account = accounts.save(new WalletAccount(trimmedName));
         return new AccountDetails(account.getId(), account.getName(), account.getBalancePaise());
     }
 

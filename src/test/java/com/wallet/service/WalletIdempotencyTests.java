@@ -107,6 +107,24 @@ class WalletIdempotencyTests {
     }
 
     @Test
+    void treatsKeysThatDifferOnlyInCaseAsDistinct() throws Exception {
+        long account = account("Account", 0);
+        String suffix = newKey();
+        String firstKey = "Deposit-" + suffix;
+        String secondKey = "deposit-" + suffix;
+
+        String original = successful(deposit(account, 20, firstKey));
+        assertThat(successful(deposit(account, 15, secondKey))).contains("\"balancePaise\":35");
+
+        assertThat(successful(deposit(account, 20, firstKey))).isEqualTo(original);
+        assertThat(balance(account)).isEqualTo(35);
+        assertThat(requests.find(firstKey)).contains(new Receipt(
+                new Request(Operation.DEPOSIT, account, null, 20), new Balances(20, null)));
+        assertThat(requests.find(secondKey)).contains(new Receipt(
+                new Request(Operation.DEPOSIT, account, null, 15), new Balances(35, null)));
+    }
+
+    @Test
     void appliesConcurrentDuplicateTransfersOnce() throws Exception {
         long source = account("Source", 100);
         long destination = account("Destination", 0);
@@ -198,6 +216,22 @@ class WalletIdempotencyTests {
         assertThat(balance(destination)).isEqualTo(25);
         assertThat(requests.find(key)).contains(new Receipt(
                 new Request(Operation.TRANSFER, source, destination, 25), new Balances(5, 25L)));
+    }
+
+    @Test
+    void rejectsDuplicateJsonMembersBeforeWritingBalancesOrAReceipt() throws Exception {
+        long source = account("Source", 100);
+        long destination = account("Destination", 0);
+        String key = newKey();
+        String ambiguous = """
+                {"amountPaise":0,"amountPaise":25,"fromAccountId":%d,"toAccountId":%d}
+                """.formatted(source, destination);
+
+        postJson(TRANSFERS, ambiguous, key).andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        assertThat(requests.find(key)).isEmpty();
+        assertThat(balance(source)).isEqualTo(100);
+        assertThat(balance(destination)).isZero();
     }
 
     @Test

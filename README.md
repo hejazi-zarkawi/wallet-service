@@ -8,11 +8,11 @@ Use JDK 21 and run the Maven Wrapper from the project root. The first build need
 
 | Command | Windows PowerShell | Linux or macOS |
 | --- | --- | --- |
-| Start | `.\mvnw.cmd spring-boot:run` | `./mvnw spring-boot:run` |
-| Test | `.\mvnw.cmd clean test` | `./mvnw clean test` |
-| Build executable JAR | `.\mvnw.cmd clean package` | `./mvnw clean package` |
+| Start | `.\mvnw.cmd spring-boot:run` | `sh ./mvnw spring-boot:run` |
+| Test | `.\mvnw.cmd clean test` | `sh ./mvnw clean test` |
+| Build executable JAR | `.\mvnw.cmd clean package` | `sh ./mvnw clean package` |
 
-The application listens on `http://localhost:8080` by default. H2 stores local data in `./data/wallet.mv.db` relative to the working directory. Start the application from the same directory to reuse that database. Git ignores `data/`.
+The Unix commands invoke the wrapper through `sh` so they work with its tracked file permissions. The application listens on `http://localhost:8080` by default. The local H2 user `sa` is the embedded development default. H2 stores data in `./data/wallet.mv.db` relative to the working directory. Start the application from the same directory to reuse the database. Git ignores `data/`.
 
 ## REST API
 
@@ -47,7 +47,7 @@ The source has 450 paise and the destination has 250 paise after the transfer.
 
 ### Validation and errors
 
-Names must be nonblank strings of up to 100 characters. The service trims surrounding whitespace before storage. Account IDs and monetary inputs are positive signed 64-bit integers. The JSON API rejects quoted amounts, decimal values, and numbers outside the range of `long`. Clients that represent JSON numbers as IEEE 754 doubles need lossless parsing above `2^53 - 1`.
+Names must be nonblank strings of up to 100 characters. The service trims surrounding Unicode whitespace before storage and rejects names made entirely of whitespace. Account IDs and monetary inputs are positive signed 64-bit integers. The JSON API rejects duplicate field names, quoted amounts, decimal values, and numbers outside the range of `long`. Clients that represent JSON numbers as IEEE 754 doubles need lossless parsing above `2^53 - 1`.
 
 Errors use `application/problem+json` with a stable `code` field. Field validation errors include an `errors` list with field names and messages.
 
@@ -70,8 +70,8 @@ Successful operations consume their keys. Invalid input, business refusals, and 
 ## Architecture and storage
 
 - `api` handles HTTP, Jakarta validation, and Spring `ProblemDetail` errors. API inputs and outputs use records.
-- `application` owns wallet rules and transaction boundaries. Keyed operations open a transaction with `TransactionTemplate`, and the existing Spring-proxied wallet methods join it.
-- `persistence` uses JPA for accounts and `JdbcTemplate` for request records. Both use the same data source and Spring-managed transaction. `schema.sql` creates `wallet_account` and `wallet_request` only when absent. Account balances use `BIGINT NOT NULL` with a nonnegative check. Tests use isolated in-memory H2 databases with the same schema.
+- `application` owns wallet rules and transaction boundaries. Keyed operations open a transaction with `TransactionTemplate`, and the Spring-proxied wallet methods join it.
+- `persistence` uses JPA for accounts and `JdbcTemplate` for request records. `JpaTransactionManager` binds the JDBC connection for their shared data source to the transaction, so Hibernate flushes and receipt writes commit or roll back together. `schema.sql` creates the tables only when absent, and Hibernate validates the mappings. Account balances use `BIGINT NOT NULL` with a nonnegative check. Tests use isolated in-memory H2 databases with the same schema.
 
 A keyed operation inserts a claim into `wallet_request` before taking any account locks. The primary key lets one transaction claim a key. Its balance changes and recorded snapshot commit together. A duplicate insert rolls back before a fresh transaction reads the winner's receipt. If the winner rolls back, a waiting request can claim the key. A lock wait that exceeds the timeout returns the retryable `503`.
 
@@ -79,9 +79,9 @@ A deposit locks one account with `PESSIMISTIC_WRITE`. A transfer locks each acco
 
 ## Verification status
 
-The four core operations, optional idempotency, concurrent operation verification, and file-based persistence are complete. Both `clean test` and `clean package` passed on Windows with JDK 21.0.10 and Maven 3.10.2. Each ran **33 tests with zero failures, errors, or skips**, including the original 17 tests.
+The four core operations, optional idempotency, concurrent operation verification, and file-based persistence passed the final audit checks. Both `clean test` and `clean package` passed on Windows with JDK 21.0.10 and Maven 3.10.2. Each ran **38 tests with zero failures, errors, or skips**. A focused rollback test flushed both account updates and read them alongside the completed receipt through JDBC. After an injected failure, both balances and the receipt rolled back and the same key could be retried.
 
-A start latch releases the test workers together after fixture transactions commit. Each worker uses its own Spring transaction, and the tests bound execution and shut down the executors. An infrastructure failure fails the test. Only `INSUFFICIENT_FUNDS` counts toward refused transfers.
+The concurrency and idempotency suites also passed **three additional runs of 18 tests each**, with zero failures, errors, or skips. A start latch releases independent workers after fixture transactions commit. Tests bound execution and shut down the executors. Only `INSUFFICIENT_FUNDS` counts toward refused transfers.
 
 | Concurrent scenario | Verified result in paise |
 | --- | --- |
@@ -91,12 +91,14 @@ A start latch releases the test workers together after fixture transactions comm
 | Ten deposits into one account | All applied, final balance 90 |
 | Mixed transfers and deposits | Balances 90 and 100, total 190 after 70 paise in deposits |
 
-The duplicate-request tests sent eight matching requests for each operation and verified a single balance change and identical responses. A separate HTTP check restarted the packaged JAR with a temporary file-backed database. Both keyed operations replayed their original responses while the newer balances stayed at 463 and 257 paise.
+The duplicate-request tests sent eight matching requests for each operation and verified a single balance change and identical responses. Separate HTTP smoke checks verified Windows wrapper startup and all four endpoints on the packaged JAR. A matching key replayed the original response, a conflicting key returned `409`, and an overdraft left both balances at 75 and 30 paise. After restarting on the same temporary file-backed database, deposit and transfer receipts replayed and the live balances remained 75 and 30 paise.
 
 ## Remaining work and limitations
 
-- OpenAPI documentation remains pending.
-- Embedded H2 is intended for a local, single-instance simulation. Successful keys are retained for the life of the database, so receipt storage grows with keyed traffic. A production retention policy would need to define how long clients can safely replay a key.
+- Swagger/OpenAPI and final submission preparation remain pending.
+- This service uses simulated money and assumes trusted callers. Callers can operate on any account since authentication and account ownership checks are outside the demo.
+- Embedded H2 is intended for a single instance. Production-scale performance and high availability are outside the verified scope.
+- Successful keys are retained for the life of the database. The service stores current balances and replay receipts. An immutable transaction history would require a ledger.
 
 ## Production improvement
 

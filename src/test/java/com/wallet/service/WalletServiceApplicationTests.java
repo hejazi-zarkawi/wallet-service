@@ -92,6 +92,20 @@ class WalletServiceApplicationTests {
         assertBalance(destination, 50);
     }
 
+    @Test
+    void transfersTheExactBalanceEvenAtLongMaxValue() throws Exception {
+        long source = createAccount("Source");
+        long destination = createAccount("Destination");
+        deposit(source, Long.MAX_VALUE).andExpect(status().isOk());
+
+        transfer(source, destination, Long.MAX_VALUE)
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.fromBalancePaise").value(0))
+                .andExpect(jsonPath("$.toBalancePaise").value(Long.MAX_VALUE));
+        assertBalance(source, 0);
+        assertBalance(destination, Long.MAX_VALUE);
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {"{}", "{\"amountPaise\":null}", "{\"amountPaise\":0}", "{\"amountPaise\":-1}",
             "{\"amountPaise\":1.5}", "{\"amountPaise\":1.0}", "{\"amountPaise\":\"1\"}",
@@ -111,12 +125,28 @@ class WalletServiceApplicationTests {
         postJson(ACCOUNTS, "{\"name\":\"  \"}")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.errors[0].field").value("name"));
+        postJson(ACCOUNTS, "{\"name\":\"\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("name"));
+        postJson(ACCOUNTS, "{\"name\":\"\\u00a0\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("name"));
         postJson(ACCOUNTS, "{\"name\":42}")
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+        postJson(ACCOUNTS, "{\"name\":\"%s\"}".formatted("n".repeat(101)))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("name"));
         mvc.perform(get(BALANCE.formatted(0)))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.code").value("INVALID_REQUEST"));
+    }
+
+    @Test
+    void trimsUnicodeWhitespaceAroundAValidName() throws Exception {
+        postJson(ACCOUNTS, "{\"name\":\" \\u00a0Ada\\u2003 \"}")
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.name").value("Ada"));
     }
 
     @Test

@@ -11,7 +11,6 @@ import com.wallet.service.application.WalletService.AccountBalance;
 import com.wallet.service.application.WalletService.AccountDetails;
 import com.wallet.service.application.WalletService.TransferResult;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Positive;
 import jakarta.validation.constraints.Size;
@@ -75,7 +74,11 @@ public class WalletController {
         return key;
     }
 
-    public record CreateAccountRequest(@NotBlank @Size(max = 100) String name) {
+    public record CreateAccountRequest(
+            @NotNull @Size(max = 100)
+            @jakarta.validation.constraints.Pattern(regexp = "(?sU).*[^\\s\\p{javaWhitespace}].*",
+                    message = "must not be blank")
+            String name) {
     }
 
     public record DepositRequest(@NotNull @Positive Long amountPaise) {
